@@ -133,7 +133,7 @@ fun FloorPlanScreen(
     }
 
     val currentHomeId = appState.selectedHomeId?.homeId
-    val gateForThisHome = allGates.find { it.homeId == currentHomeId }
+    val gatesForThisHome = allGates.filter { it.homeId == currentHomeId }
 
     // ---- dialogs (location / add-location / rumah kampung) unchanged, keep as-is ----
     if (showLocationDialog) {
@@ -229,12 +229,16 @@ fun FloorPlanScreen(
                 contentScale = ContentScale.Fit
             )
 
-            // ---- ONE unified gate icon, works for Barat/Timur/Utara ----
-            gateForThisHome?.let { gate ->
+// ---- One icon per gate, works for Barat Kiri/Kanan, Timur, Utara ----
+// Only Kiri opens the shared control dialog -- pressing Open/Stop/Close
+// there commands BOTH doors, since Kiri's devIds list includes both.
+            gatesForThisHome.forEach { gate ->
                 val savedPosition = appState.gatePositions[gate.gateId]
                 val gateX = savedPosition?.first ?: 700f
                 val gateY = savedPosition?.second ?: 400f
                 val liveStatus = appState.gateLiveStatus[gate.gateId] ?: GateLiveStatus()
+
+                val isClickable = gate.gateId != "gerbang_barat_kanan"
 
                 DraggableGateIcon(
                     gateId = gate.gateId,
@@ -243,14 +247,15 @@ fun FloorPlanScreen(
                     progress = liveStatus.progress,
                     state = liveStatus.state,
                     size = gate.iconSize,
-                    slideDistance = gate.slideDistance,
+                    slideDistanceX = gate.slideDistanceX,
+                    slideDistanceY = gate.slideDistanceY,
                     x = gateX,
                     y = gateY,
                     isLock = isLocked,
                     onPositionChanged = { newX, newY ->
                         viewModel.updateGatePosition(gateId = gate.gateId, x = newX, y = newY)
                     },
-                    onClick = { selectedGate = gate }
+                    onClick = { if (isClickable) selectedGate = gate }
                 )
             }
 
@@ -259,13 +264,25 @@ fun FloorPlanScreen(
                     .filter { it.roomId == area.roomId }
                     .any { it.status }
 
-                Box(modifier = Modifier.offset(x = area.buildingOffsetX, y = area.buildingOffsetY)) {
-                    AreaBuildingIcon(
-                        area = area,
-                        isOn = isAreaOn,
-                        onClick = { selectedArea = area }
-                    )
-                }
+                val savedPosition = appState.areaPositions[area.areaId]
+                val areaX = savedPosition?.first ?: area.buildingOffsetX.value
+                val areaY = savedPosition?.second ?: area.buildingOffsetY.value
+
+                DraggableAreaIcon(
+                    areaId = area.areaId,
+                    areaName = area.name,
+                    isOn = isAreaOn,
+                    iconOnRes = area.buildingIconOnRes,
+                    iconOffRes = area.buildingIconOffRes,
+                    size = area.buildingIconSize,
+                    x = areaX,
+                    y = areaY,
+                    isLock = isLocked,
+                    onPositionChanged = { newX, newY ->
+                        viewModel.updateAreaPosition(areaId = area.areaId, x = newX, y = newY)
+                    },
+                    onClick = { selectedArea = area }
+                )
             }
 
             appState.devices.forEach { device ->
@@ -320,7 +337,7 @@ fun getDeviceSize(categoryName: String?): Dp {
         "Door Sensor" -> 28.dp
         "Lampu Taman" -> 92.dp
         "Limasan", "Mushola" -> 240.dp
-        "Kandang Kebo", "Stage" -> 180.dp
+        "Kandang Kebo", "Stage", "Stage 2" -> 180.dp
         "Layar" -> 144.dp
         "Lampu Sorot" -> 18.dp
         "Sensor Gerbang" -> 172.dp
@@ -431,35 +448,105 @@ private fun DraggableNodeIcon(
 
 val allAreaMaps = listOf(
     AreaMapInfo(
-        areaId = "area_rumah_kampung",
-        name = "Rumah Kampung",
+        areaId = "area_rumah_kampung",   // keep the same ID — see note below
+        name = "Srikandi",
         roomId = "room_Taman_1778902444680",
         homeId = "home_1772593337399",
         popupType = AreaPopupType.MAP,
-        buildingIconOnRes = R.drawable.rumahkampung_on,
-        buildingIconOffRes = R.drawable.rumahkampung,
-        mapImageRes = R.drawable.maprumahkampung,
+        buildingIconOnRes = R.drawable.srikandi_on,
+        buildingIconOffRes = R.drawable.srikandi_off,
+        mapImageRes = R.drawable.sknd,
         buildingIconSize = 240.dp,
         buildingOffsetX = 720.dp,
         buildingOffsetY = 320.dp
+    ),
+    AreaMapInfo(
+        areaId = "area_pawon",
+        name = "Pawon",
+        roomId = "room_Taman_1789625810456",
+        homeId = "home_1772593337399",
+        popupType = AreaPopupType.MAP,
+        buildingIconOnRes = R.drawable.pawon_on,
+        buildingIconOffRes = R.drawable.pawon_off,
+        mapImageRes = R.drawable.mappawon,
+        buildingIconSize = 200.dp,
+        buildingOffsetX = 820.dp,   // placeholder — drag into place once visible
+        buildingOffsetY = 320.dp   // placeholder — drag into place once visible
     )
 )
 
 @Composable
-fun AreaBuildingIcon(
-    area: AreaMapInfo,
+fun DraggableAreaIcon(
+    areaId: String,
+    areaName: String,
     isOn: Boolean,
+    iconOnRes: Int,
+    iconOffRes: Int,
+    size: Dp,
+    x: Float,
+    y: Float,
+    isLock: Boolean,
+    onPositionChanged: (Float, Float) -> Unit,
     onClick: () -> Unit
 ) {
-    val imageRes = if (isOn) area.buildingIconOnRes else area.buildingIconOffRes
-    Image(
-        painter = painterResource(id = imageRes),
-        contentDescription = area.name,
+    var offsetX by remember(areaId) { mutableStateOf(x) }
+    var offsetY by remember(areaId) { mutableStateOf(y) }
+    var isBeingDragged by remember { mutableStateOf(false) }
+
+    LaunchedEffect(x, y) {
+        if (!isBeingDragged) {
+            offsetX = x
+            offsetY = y
+        }
+    }
+
+    val dragModifier = if (!isLock) {
+        Modifier.pointerInput(areaId) {
+            detectDragGesturesAfterLongPress(
+                onDragStart = { isBeingDragged = true },
+                onDragEnd = {
+                    isBeingDragged = false
+                    onPositionChanged(offsetX, offsetY)
+                },
+                onDragCancel = { isBeingDragged = false }
+            ) { change, dragAmount ->
+                change.consume()
+                offsetX += dragAmount.x
+                offsetY += dragAmount.y
+            }
+        }
+    } else {
+        Modifier
+    }
+
+    val imageRes = if (isOn) iconOnRes else iconOffRes
+
+    Column(
         modifier = Modifier
-            .size(area.buildingIconSize)
-            .clickable { onClick() },
-        contentScale = ContentScale.Fit
-    )
+            .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
+            .then(dragModifier),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Image(
+            painter = painterResource(id = imageRes),
+            contentDescription = areaName,
+            modifier = Modifier
+                .size(size)
+                .clickable(enabled = isLock) { onClick() },
+            contentScale = ContentScale.Fit
+        )
+
+        if (isBeingDragged) {
+            Text(
+                text = areaName,
+                modifier = Modifier
+                    .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                fontSize = 12.sp,
+                color = Color.White
+            )
+        }
+    }
 }
 
 @Composable
@@ -743,22 +830,36 @@ data class GateInfo(
     val devIds: List<String>,
     val safetyDevId: String,
     val homeId: String,
-    val iconRes: Int,              // <-- replaces openIconRes/closeIconRes
+    val iconRes: Int,
     val iconSize: Dp = 220.dp,
-    val slideDistance: Dp = 40.dp  // <-- how far it visually slides from closed to open
+    val slideDistanceX: Dp = 0.dp,   // <-- horizontal travel
+    val slideDistanceY: Dp = 40.dp   // <-- vertical travel (was slideDistance)
 )
 
 val allGates = listOf(
     GateInfo(
-        gateId = "gerbang_barat",
-        name = "Gerbang Barat",
+        gateId = "gerbang_barat_kiri",
+        name = "Gerbang Barat Kiri",
         roomId = "room_Gedung_A_1787305379335",
         devIds = listOf("dev_Gerbang_Barat_002", "dev_Gerbang_Barat_003"),
         safetyDevId = "dev_Gerbang_Barat_001",
         homeId = "home_1773196739073",
-        iconRes = R.drawable.gerbangbarat_close,   // pick whichever single image represents the gate structure
-        iconSize = 220.dp,
-        slideDistance = 40.dp
+        iconRes = R.drawable.gerbangbarat,
+        iconSize = 70.dp,
+        slideDistanceX = 0.dp,
+        slideDistanceY = 40.dp
+    ),
+    GateInfo(
+        gateId = "gerbang_barat_kanan",
+        name = "Gerbang Barat Kanan",
+        roomId = "room_Gedung_A_1787305379335",
+        devIds = listOf("dev_Gerbang_Barat_003"),
+        safetyDevId = "dev_Gerbang_Barat_001",
+        homeId = "home_1773196739073",
+        iconRes = R.drawable.gerbangbarat,
+        iconSize = 70.dp,
+        slideDistanceX = 0.dp,
+        slideDistanceY = 40.dp
     ),
     GateInfo(
         gateId = "gerbang_timur",
@@ -769,7 +870,8 @@ val allGates = listOf(
         homeId = "home_1772589167730",
         iconRes = R.drawable.gerbangtimur_close,
         iconSize = 170.dp,
-        slideDistance = 30.dp
+        slideDistanceX = 8.dp,   // <-- diagonal: pick a value that matches your art
+        slideDistanceY = 40.dp
     ),
     GateInfo(
         gateId = "gerbang_utara",
@@ -780,7 +882,8 @@ val allGates = listOf(
         homeId = "home_1773196769406",
         iconRes = R.drawable.gerbangutara_close,
         iconSize = 220.dp,
-        slideDistance = 40.dp
+        slideDistanceX = 0.dp,
+        slideDistanceY = 40.dp
     )
 )
 
@@ -792,7 +895,8 @@ fun DraggableGateIcon(
     progress: Int,
     state: String,
     size: Dp,
-    slideDistance: Dp,
+    slideDistanceX: Dp,
+    slideDistanceY: Dp,
     x: Float,
     y: Float,
     isLock: Boolean,
@@ -837,7 +941,8 @@ fun DraggableGateIcon(
 
     // slides upward as it opens: 0% progress = no offset (closed),
     // 100% progress = slideDistance upward (fully open)
-    val slideY = -slideDistance * animatedProgress
+    val slideX = slideDistanceX * animatedProgress
+    val slideY = -slideDistanceY * animatedProgress
 
     Column(
         modifier = Modifier
@@ -856,7 +961,7 @@ fun DraggableGateIcon(
                 contentDescription = gateName,
                 modifier = Modifier
                     .size(size)
-                    .offset(y = slideY),
+                    .offset(x = slideX, y = slideY),
                 contentScale = ContentScale.Fit
             )
         }

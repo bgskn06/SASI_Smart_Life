@@ -17,6 +17,7 @@ data class AppState(
     val gateCommands: Map<String, Int> = emptyMap(),
     val gateSafety: Map<String, Boolean> = emptyMap(),   // gateId -> true (active) / false (normal)
     val gateLiveStatus: Map<String, GateLiveStatus> = emptyMap(),
+    val areaPositions: Map<String, Pair<Float, Float>> = emptyMap(),
     val error: String? = null,
     val info: String? = null
 )

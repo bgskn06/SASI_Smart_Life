@@ -20,6 +20,7 @@ class FBDeviceRepository {
         "https://sasi-smart-life-default-rtdb.asia-southeast1.firebasedatabase.app/"
     ).reference
 
+    private var areaPositionListener: ValueEventListener? = null
     private val deviceListenersMap = mutableMapOf<String, ValueEventListener>()
     private var gatePositionListener: ValueEventListener? = null
     private val gateCommandListeners = mutableMapOf<String, ValueEventListener>()
@@ -324,6 +325,63 @@ class FBDeviceRepository {
                     "Gagal menyimpan posisi Gate: ${e.message}",
                     e
                 )
+                onComplete(false, e.message)
+            }
+    }
+
+    fun observeAreaPositions(onUpdate: (Map<String, Pair<Float, Float>>) -> Unit) {
+        val ref = db.child("area")
+
+        areaPositionListener?.let { ref.removeEventListener(it) }
+
+        val listener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                val positions = mutableMapOf<String, Pair<Float, Float>>()
+
+                for (child in snapshot.children) {
+                    val areaId = child.key ?: continue
+                    val x = (child.child("x").value as? Number)?.toFloat()
+                    val y = (child.child("y").value as? Number)?.toFloat()
+
+                    if (x != null && y != null) {
+                        positions[areaId] = Pair(x, y)
+                    }
+                }
+
+                onUpdate(positions)
+            }
+
+            override fun onCancelled(error: DatabaseError) {
+                Log.e(tag, "Gagal membaca posisi Area: ${error.message}")
+            }
+        }
+
+        areaPositionListener = listener
+        ref.addValueEventListener(listener)
+    }
+
+    fun removeAreaPositionsListener() {
+        areaPositionListener?.let { db.child("area").removeEventListener(it) }
+        areaPositionListener = null
+    }
+
+    fun updateAreaPosition(
+        areaId: String,
+        x: Float,
+        y: Float,
+        onComplete: (Boolean, String?) -> Unit
+    ) {
+        val updates = mapOf("x" to x, "y" to y)
+
+        db.child("area")
+            .child(areaId)
+            .updateChildren(updates)
+            .addOnSuccessListener {
+                Log.d(tag, "Posisi Area berhasil disimpan: $areaId x=$x y=$y")
+                onComplete(true, null)
+            }
+            .addOnFailureListener { e ->
+                Log.e(tag, "Gagal menyimpan posisi Area: ${e.message}", e)
                 onComplete(false, e.message)
             }
     }

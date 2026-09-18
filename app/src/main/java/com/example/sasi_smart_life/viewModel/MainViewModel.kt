@@ -61,28 +61,30 @@ class MainViewModel(
                     info = "Logged in Firebase as ${user.email}. Connecting to Tuya..."
                 )
                 val uid = user.uid
-                loadAllData()
-//                tuyaAuthRepo.loginOrRegisterTuya(uid) { success, error ->
-//                    if (success) {
-//                        tuyaAuthRepo.getUserHomeId(uid) { homeId ->
-//                            if (homeId == 0L) {
-//                                tuyaAuthRepo.createHome("My Home") { newHomeId, createError ->
-//                                    if (newHomeId != 0L) {
-//                                        tuyaAuthRepo.updateTuyaHomeId(uid, newHomeId) {
-//                                            loadAllData()
-//                                        }
-//                                    } else {
-//                                        Log.e(tag, "Gagal membuat home: $createError")
-//                                    }
-//                                }
-//                            } else {
-//                                loadAllData()
-//                            }
-//                        }
-//                    } else {
-//                        Log.e(tag, "Tuya Login Failed: $error")
-//                    }
-//                }
+                loadAllData()   // always load Firebase data, regardless of Tuya outcome
+
+                tuyaAuthRepo.loginOrRegisterTuya(uid) { success, error ->
+                    if (success) {
+                        tuyaAuthRepo.getUserHomeId(uid) { homeId ->
+                            if (homeId == 0L) {
+                                tuyaAuthRepo.createHome("My Home") { newHomeId, createError ->
+                                    if (newHomeId != 0L) {
+                                        tuyaAuthRepo.updateTuyaHomeId(uid, newHomeId) {
+                                            // Tuya home linked -- no need to reload everything,
+                                            // Firebase listeners are already active from loadAllData() above
+                                        }
+                                    } else {
+                                        Log.e(tag, "Gagal membuat home: $createError")
+                                    }
+                                }
+                            }
+                            // else: Tuya home already linked, nothing further needed here
+                        }
+                    } else {
+                        Log.e(tag, "Tuya Login Failed: $error")
+                        // App still works via Firebase; only Tuya-specific device sync is affected
+                    }
+                }
             }
             else {
                 tuyaAuthRepo.logout()
@@ -96,7 +98,8 @@ class MainViewModel(
         deviceRepo.removeDevicesListener()
         deviceRepo.removeGatePositionsListener()
         deviceRepo.removeGateSafetyListeners()
-        deviceRepo.removeGateLiveStatusListeners()   // <-- add
+        deviceRepo.removeGateLiveStatusListeners()
+        deviceRepo.removeAreaPositionsListener()
         if (sceneEventListener != null) {
             dbRef.removeEventListener(sceneEventListener!!)
         }
@@ -123,6 +126,7 @@ class MainViewModel(
         loadGateCommands()
         loadGateSafety()
         loadGateLiveStatus()
+        loadAreaPositions()
     }
 
     fun loadGateLiveStatus() {
@@ -138,6 +142,20 @@ class MainViewModel(
     fun loadGatePositions() {
         deviceRepo.observeGatePositions { positions ->
             _uiState.value = _uiState.value.copy(gatePositions = positions)
+        }
+    }
+
+    fun loadAreaPositions() {
+        deviceRepo.observeAreaPositions { positions ->
+            _uiState.value = _uiState.value.copy(areaPositions = positions)
+        }
+    }
+
+    fun updateAreaPosition(areaId: String, x: Float, y: Float) {
+        deviceRepo.updateAreaPosition(areaId = areaId, x = x, y = y) { success, error ->
+            if (!success) {
+                _uiState.value = _uiState.value.copy(error = "Gagal menyimpan posisi Area: $error")
+            }
         }
     }
 
@@ -652,16 +670,25 @@ class MainViewModel(
 
         if (device.isTuya) {
             ThingHomeSdk.newDeviceInstance(device.devId)?.removeDevice(object : IResultCallback {
-                    override fun onSuccess() {
-                        Log.d(tag, "Berhasil unbind Tuya: ${device.devId}")
+                override fun onSuccess() {
+                    Log.d(tag, "Berhasil unbind Tuya: ${device.devId}")
+                    deviceRepo.deleteDevice(device.devId, onFirebaseComplete)
+                }
+
+                override fun onError(code: String?, error: String?) {
+                    Log.e(tag, "Gagal unbind Tuya: ${device.devId} $error")
+
+                    // "device is removed" means it's already unbound on Tuya's
+                    // side -- same practical end state as a successful unbind.
+                    // This does NOT touch the physical device, fingerprints,
+                    // or any local lock data -- it only cleans up our own
+                    // Firebase record so the app doesn't show a dead entry.
+                    if (error?.contains("removed", ignoreCase = true) == true) {
+                        Log.d(tag, "Device sudah ter-unbind sebelumnya, hapus dari Firebase saja")
                         deviceRepo.deleteDevice(device.devId, onFirebaseComplete)
                     }
-
-                    override fun onError(code: String?, error: String?) {
-                        Log.e(tag, "Gagal unbind Tuya: ${device.devId} $error")
-//                        deviceRepo.deleteDevice(device.devId, onFirebaseComplete)
-                    }
                 }
+            }
             )
         } else {
             deviceRepo.deleteDevice(device.devId, onFirebaseComplete)
