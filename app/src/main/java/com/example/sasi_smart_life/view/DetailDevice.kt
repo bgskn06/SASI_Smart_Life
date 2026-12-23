@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Air
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.Edit
@@ -43,6 +45,8 @@ import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonOutline
 import androidx.compose.material.icons.filled.Pin
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SignalWifi4Bar
 import androidx.compose.material.icons.filled.SignalWifiOff
 import androidx.compose.material.icons.filled.Smartphone
@@ -100,6 +104,7 @@ import coil.compose.AsyncImage
 import com.example.sasi_smart_life.data.models.Device
 import com.example.sasi_smart_life.data.models.DeviceCategory
 import com.example.sasi_smart_life.data.models.DoorSensorLog
+import com.example.sasi_smart_life.data.models.Employee
 import com.example.sasi_smart_life.data.models.Schedule
 import com.example.sasi_smart_life.data.models.SmartLockLog
 import com.example.sasi_smart_life.view.theme.sasiColor
@@ -1129,18 +1134,33 @@ fun AccessTabContent(
     mainViewModel: MainViewModel,
     devId: String,
 ) {
+    val activeEmployees by mainViewModel.activeEmployees.collectAsState()
+    val isEmployeesLoading by mainViewModel.isEmployeesLoading.collectAsState()
+    val employeesError by mainViewModel.employeesError.collectAsState()
+
+    val employeeById = remember(activeEmployees) {
+        activeEmployees.associateBy { it.id.toString() }
+    }
+
+    LaunchedEffect(Unit) {
+        if (activeEmployees.isEmpty()) {
+            mainViewModel.fetchActiveEmployees()
+        }
+    }
+
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showAddEditDialog by remember { mutableStateOf(false) }
     var selectedUser by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     if (showDeleteDialog && selectedUser != null) {
-        val (userId, userName) = selectedUser!!
+        val (userId, storedValue) = selectedUser!!
+        val resolvedName = employeeById[storedValue]?.name ?: storedValue
 
         AlertDialog(
             onDismissRequest = { showDeleteDialog = false },
             title = { Text(text = "Hapus User?") },
             text = {
-                Text("Apakah Anda yakin ingin menghapus akses untuk '$userName' (ID: $userId)? Riwayat log tidak akan hilang, hanya nama mappingnya.")
+                Text("Apakah Anda yakin ingin menghapus akses untuk '$resolvedName' (ID: $userId)? Riwayat log tidak akan hilang, hanya nama mappingnya.")
             },
             containerColor = Color.White,
             confirmButton = {
@@ -1175,19 +1195,41 @@ fun AccessTabContent(
                 columns = GridCells.Fixed(3),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
                     .padding(vertical = 12.dp)
             ) {
-                items(userMap.toList()) { (userId, userName) ->
+                items(userMap.toList()) { (userId, storedValue) ->
+                    val employee = employeeById[storedValue]
+                    val isNumericStored = storedValue.all { it.isDigit() }
+                    val displayName = when {
+                        employee != null -> employee.name
+                        isNumericStored && activeEmployees.isNotEmpty() -> "Employee #$storedValue"
+                        else -> storedValue
+                    }
+                    val statusLabel = when {
+                        employee?.statusEmployee?.label?.isNotBlank() == true -> employee.statusEmployee.label
+                        isNumericStored && activeEmployees.isNotEmpty() -> "Inactive"
+                        else -> null
+                    }
+
+                    val deptLabel = employee?.department?.code
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { "$it Dept." }
+
                     UserGridItem(
                         userId = userId,
-                        userName = userName,
+                        userName = displayName,
+                        fotoUrl = employee?.foto,
+                        statusLabel = statusLabel,
+                        departmentLabel = deptLabel,
+                        isInactive = isNumericStored && activeEmployees.isNotEmpty() && employee == null,
                         onClick = {
-                            selectedUser = userId to userName
+                            selectedUser = userId to storedValue
                             showAddEditDialog = true
                         },
                         onLongClick = {
-                            selectedUser = userId to userName
+                            selectedUser = userId to storedValue
                             showDeleteDialog = true
                         }
                     )
@@ -1204,24 +1246,28 @@ fun AccessTabContent(
                 .align(Alignment.BottomEnd)
                 .padding(16.dp)
         ) {
-            Icon(Icons.Default.Add,
+            Icon(
+                Icons.Default.Add,
                 contentDescription = "Tambah User",
-                tint = sasiColor.blue50)
+                tint = sasiColor.blue50
+            )
         }
     }
 
     if (showAddEditDialog) {
-        // Tentukan nilai awal: Kalau selectedUser null berarti Mode Add (kosong)
         val initialId = selectedUser?.first ?: ""
-        val initialName = selectedUser?.second ?: ""
+        val initialEmployeeId = selectedUser?.second ?: ""
 
         AddEditUserDialog(
             initialId = initialId,
-            initialName = initialName,
+            initialEmployeeId = initialEmployeeId,
+            employees = activeEmployees,
+            isLoading = isEmployeesLoading,
+            errorMessage = employeesError,
+            onRetry = { mainViewModel.fetchActiveEmployees(forceRefresh = true) },
             onDismiss = { showAddEditDialog = false },
-            onSave = { newId, newName ->
-                // Panggil ViewModel untuk simpan ke Firebase
-                mainViewModel.addDeviceUser(devId, newId, newName)
+            onSave = { newId, employeeId ->
+                mainViewModel.addDeviceUser(devId, newId, employeeId)
                 showAddEditDialog = false
             }
         )
@@ -1231,21 +1277,58 @@ fun AccessTabContent(
 @Composable
 fun AddEditUserDialog(
     initialId: String = "",
-    initialName: String = "",
+    initialEmployeeId: String = "",
+    employees: List<Employee>,
+    isLoading: Boolean,
+    errorMessage: String?,
+    onRetry: () -> Unit,
     onDismiss: () -> Unit,
     onSave: (String, String) -> Unit
 ) {
     var id by remember { mutableStateOf(initialId) }
-    var name by remember { mutableStateOf(initialName) }
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedEmployee by remember(employees, initialEmployeeId) {
+        mutableStateOf(employees.find { it.id.toString() == initialEmployeeId })
+    }
     val isEditMode = initialId.isNotEmpty()
 
+    val filteredEmployees = remember(employees, searchQuery) {
+        if (searchQuery.isBlank()) {
+            employees
+        } else {
+            val q = searchQuery.trim().lowercase()
+            employees.filter { emp ->
+                emp.name.lowercase().contains(q) ||
+                    emp.nip.lowercase().contains(q) ||
+                    (emp.department?.code?.lowercase()?.contains(q) == true) ||
+                    (emp.department?.name?.lowercase()?.contains(q) == true) ||
+                    (emp.statusEmployee?.label?.lowercase()?.contains(q) == true)
+            }
+        }
+    }
+
     AlertDialog(
-        modifier = Modifier.fillMaxWidth(0.5f),
+        modifier = Modifier.fillMaxWidth(0.6f),
         onDismissRequest = onDismiss,
-        title = { Text(text = if (isEditMode) "Edit User" else "Add User") },
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(text = if (isEditMode) "Edit User" else "Add User")
+                IconButton(onClick = onRetry, enabled = !isLoading) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "Refresh Employee",
+                        tint = sasiColor.purple500
+                    )
+                }
+            }
+        },
         containerColor = Color.White,
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = id,
                     onValueChange = { if (!isEditMode) id = it },
@@ -1263,11 +1346,14 @@ fun AddEditUserDialog(
                     ),
                 )
 
-                // Input Nama
                 OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Name") },
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    label = { Text("Pilih Karyawan Aktif") },
+                    placeholder = { Text("Cari nama, NIP, divisi, atau status...") },
+                    leadingIcon = {
+                        Icon(Icons.Default.Search, contentDescription = null)
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -1277,15 +1363,163 @@ fun AddEditUserDialog(
                         focusedLabelColor = sasiColor.black300,
                     ),
                 )
+
+                when {
+                    isLoading && employees.isEmpty() -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(160.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(color = sasiColor.purple500)
+                        }
+                    }
+
+                    errorMessage != null && employees.isEmpty() -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Gagal memuat karyawan: $errorMessage",
+                                color = sasiColor.red500,
+                                style = MaterialTheme.typography.bodySmall,
+                                textAlign = TextAlign.Center
+                            )
+                            TextButton(onClick = onRetry) {
+                                Text("Coba Lagi", color = sasiColor.purple500)
+                            }
+                        }
+                    }
+
+                    filteredEmployees.isEmpty() -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(120.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Karyawan tidak ditemukan",
+                                color = Color.Gray,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+
+                    else -> {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 220.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(filteredEmployees, key = { it.id }) { emp ->
+                                val isSelected = selectedEmployee?.id == emp.id
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (isSelected) sasiColor.purple50 else Color(0xFFF8F9FA),
+                                    border = BorderStroke(
+                                        width = if (isSelected) 1.5.dp else 1.dp,
+                                        color = if (isSelected) sasiColor.purple500 else Color(0xFFE0E0E0)
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { selectedEmployee = emp }
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        EmployeeAvatar(
+                                            fotoUrl = emp.foto,
+                                            isNamed = true,
+                                            modifier = Modifier.size(36.dp)
+                                        )
+
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Text(
+                                                text = emp.name,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            val deptText = emp.department?.code
+                                                ?.takeIf { it.isNotBlank() }
+                                                ?.let { "$it Dept." }
+                                                ?: "-"
+                                            Text(
+                                                text = "NIP: ${emp.nip} • $deptText",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color.Gray,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            emp.statusEmployee?.label?.takeIf { it.isNotBlank() }?.let { status ->
+                                                Surface(
+                                                    shape = RoundedCornerShape(50),
+                                                    color = if (emp.statusEmployee.code == 4) {
+                                                        Color(0xFFE8F5E9)
+                                                    } else {
+                                                        Color(0xFFFFF3E0)
+                                                    }
+                                                ) {
+                                                    Text(
+                                                        text = status,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontSize = 10.sp,
+                                                        color = if (emp.statusEmployee.code == 4) {
+                                                            Color(0xFF2E7D32)
+                                                        } else {
+                                                            Color(0xFFE65100)
+                                                        },
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                    )
+                                                }
+                                            }
+                                            if (isSelected) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Check,
+                                                    contentDescription = "Selected",
+                                                    tint = sasiColor.purple500,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
             Button(
                 onClick = {
-                    if (id.isNotEmpty() && name.isNotEmpty()) {
-                        onSave(id, name)
+                    val emp = selectedEmployee
+                    if (id.isNotBlank() && emp != null) {
+                        onSave(id.trim(), emp.id.toString())
                     }
                 },
+                enabled = id.isNotBlank() && selectedEmployee != null,
                 colors = ButtonDefaults.buttonColors(containerColor = sasiColor.purple500)
             ) {
                 Text("Simpan", color = sasiColor.purple50)
@@ -1300,13 +1534,56 @@ fun AddEditUserDialog(
 }
 
 @Composable
+private fun EmployeeAvatar(
+    fotoUrl: String?,
+    isNamed: Boolean,
+    isInactive: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(
+                when {
+                    isInactive -> Color(0xFFFFEBEE)
+                    isNamed -> Color(0xFFE3F2FD)
+                    else -> Color(0xFFEEEEEE)
+                }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = if (isNamed) Icons.Default.Person else Icons.Default.PersonOutline,
+            contentDescription = null,
+            tint = when {
+                isInactive -> Color(0xFFC62828)
+                isNamed -> Color(0xFF1565C0)
+                else -> Color.Gray
+            }
+        )
+        if (!isInactive && !fotoUrl.isNullOrBlank()) {
+            AsyncImage(
+                model = fotoUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    }
+}
+
+@Composable
 fun UserGridItem(
     userId: String,
     userName: String,
+    fotoUrl: String? = null,
+    statusLabel: String? = null,
+    departmentLabel: String? = null,
+    isInactive: Boolean = false,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
-    val isNamed = userName != userId && !userName.contains("Unknown", ignoreCase = true)
+    val isNamed = !isInactive && userName != userId && !userName.contains("Unknown", ignoreCase = true)
 
     Card(
         shape = RoundedCornerShape(12.dp),
@@ -1326,43 +1603,65 @@ fun UserGridItem(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(if (isNamed) Color(0xFFE3F2FD) else Color(0xFFEEEEEE)), // Biru vs Abu
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = if (isNamed) Icons.Default.Person else Icons.Default.PersonOutline,
-                    contentDescription = null,
-                    tint = if (isNamed) Color(0xFF1565C0) else Color.Gray
-                )
-            }
+            EmployeeAvatar(
+                fotoUrl = fotoUrl,
+                isNamed = isNamed,
+                isInactive = isInactive,
+                modifier = Modifier.size(40.dp)
+            )
             Column(
-                modifier = Modifier
-                    .fillMaxSize(),
+                modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.Center
             ) {
-
                 Text(
                     text = userName,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
 
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(2.dp))
 
-                // 3. USER ID (Kecil)
+                val subtitle = if (!departmentLabel.isNullOrBlank()) {
+                    "ID: $userId • $departmentLabel"
+                } else {
+                    "ID: $userId"
+                }
                 Text(
-                    text = "ID: $userId",
+                    text = subtitle,
                     style = MaterialTheme.typography.labelSmall,
                     color = Color.Gray,
-                    fontSize = 10.sp
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
+
+                if (!statusLabel.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    val badgeBg = when {
+                        isInactive -> Color(0xFFFFEBEE)
+                        statusLabel.equals("Permanent", ignoreCase = true) -> Color(0xFFE8F5E9)
+                        else -> Color(0xFFFFF3E0)
+                    }
+                    val badgeText = when {
+                        isInactive -> Color(0xFFC62828)
+                        statusLabel.equals("Permanent", ignoreCase = true) -> Color(0xFF2E7D32)
+                        else -> Color(0xFFE65100)
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = badgeBg
+                    ) {
+                        Text(
+                            text = statusLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.sp,
+                            color = badgeText,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                }
             }
         }
     }

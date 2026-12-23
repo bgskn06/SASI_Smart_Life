@@ -12,6 +12,7 @@ import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.example.sasi_smart_life.data.models.*
+import com.example.sasi_smart_life.data.repository.EmployeeRepository
 import com.example.sasi_smart_life.data.repository.FBDeviceRepository
 import com.example.sasi_smart_life.data.repository.FBHomeRepository
 import com.example.sasi_smart_life.data.repository.FBSceneRepository
@@ -22,6 +23,11 @@ import com.thingclips.smart.home.sdk.bean.HomeBean
 import com.thingclips.smart.home.sdk.callback.IThingHomeResultCallback
 import com.thingclips.smart.sdk.api.IDevListener
 import com.thingclips.smart.sdk.bean.DeviceBean
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -39,10 +45,14 @@ class SmartHomeService : Service() {
     private val homeRepo = FBHomeRepository()
     private val globalScenesCache = mutableListOf<SmartScene>()
     private val globalDevicesCache = mutableListOf<Device>()
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
         super.onCreate()
         startForegroundService()
+        serviceScope.launch {
+            EmployeeRepository.getActiveEmployees()
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -448,16 +458,23 @@ class SmartHomeService : Service() {
                             if(dpId == "1" || dpId == "2" || dpId == "5"){
                                 val userId = newValue.toString()
                                 val deviceKamus = userMappingCache[devId] ?: emptyMap()
-                                val finalName = deviceKamus[userId] ?: "Unknown ID ($userId)"
-                                val historyMap = mapOf(
-                                    "status" to "OPEN",
-                                    "method" to if(dpId == "1") "FINGERPRINT" else if (dpId == "2") "PASSWORD" else "CARD",
-                                    "description" to "Dibuka oleh $finalName",
-                                    "userId" to userId,
-                                    "time" to waktu
-                                )
-                                deviceRepo.addLogHistory(devId, historyMap, timestampId = now)
-//                                printHistory(devId,  historyMap)
+                                val storedValue = deviceKamus[userId]
+                                val method = if(dpId == "1") "FINGERPRINT" else if (dpId == "2") "PASSWORD" else "CARD"
+                                serviceScope.launch {
+                                    val finalName = if (storedValue != null) {
+                                        EmployeeRepository.resolveDisplayName(storedValue)
+                                    } else {
+                                        "Unknown ID ($userId)"
+                                    }
+                                    val historyMap = mapOf(
+                                        "status" to "OPEN",
+                                        "method" to method,
+                                        "description" to "Dibuka oleh $finalName",
+                                        "userId" to userId,
+                                        "time" to waktu
+                                    )
+                                    deviceRepo.addLogHistory(devId, historyMap, timestampId = now)
+                                }
                             }
                         }
                     }
@@ -499,8 +516,7 @@ class SmartHomeService : Service() {
                                     val deviceKamus =
                                         userMappingCache[devId] ?: emptyMap()
 
-                                    val finalName =
-                                        deviceKamus[userId] ?: "Unknown ID ($userId)"
+                                    val storedValue = deviceKamus[userId]
 
                                     val method = when (dpId) {
                                         "10" -> "FINGERPRINT"
@@ -508,19 +524,27 @@ class SmartHomeService : Service() {
                                         else -> "UNKNOWN"
                                     }
 
-                                    val historyMap = mapOf(
-                                        "status" to "OPEN",
-                                        "method" to method,
-                                        "description" to "Dibuka oleh $finalName",
-                                        "userId" to userId,
-                                        "time" to waktu
-                                    )
+                                    serviceScope.launch {
+                                        val finalName = if (storedValue != null) {
+                                            EmployeeRepository.resolveDisplayName(storedValue)
+                                        } else {
+                                            "Unknown ID ($userId)"
+                                        }
 
-                                    deviceRepo.addLogHistory(
-                                        devId,
-                                        historyMap,
-                                        timestampId = now
-                                    )
+                                        val historyMap = mapOf(
+                                            "status" to "OPEN",
+                                            "method" to method,
+                                            "description" to "Dibuka oleh $finalName",
+                                            "userId" to userId,
+                                            "time" to waktu
+                                        )
+
+                                        deviceRepo.addLogHistory(
+                                            devId,
+                                            historyMap,
+                                            timestampId = now
+                                        )
+                                    }
                                 }
                             }
 
@@ -601,6 +625,7 @@ class SmartHomeService : Service() {
 
     override fun onDestroy() {
         Log.d(tag, "Service dihentikan. Mematikan semua monitoring...")
+        serviceScope.cancel()
         stopAllListeners()
         deviceRepo.removeDevicesListener() // Matikan semua listener rumah
         super.onDestroy()

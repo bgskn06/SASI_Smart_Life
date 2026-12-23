@@ -599,7 +599,34 @@ class MainViewModel(
     private val _userMappingState = MutableStateFlow<Map<String, String>>(emptyMap())
     val userMappingState = _userMappingState.asStateFlow()
 
+    private val _activeEmployees = MutableStateFlow<List<Employee>>(emptyList())
+    val activeEmployees = _activeEmployees.asStateFlow()
+
+    private val _isEmployeesLoading = MutableStateFlow(false)
+    val isEmployeesLoading = _isEmployeesLoading.asStateFlow()
+
+    private val _employeesError = MutableStateFlow<String?>(null)
+    val employeesError = _employeesError.asStateFlow()
+
+    fun fetchActiveEmployees(forceRefresh: Boolean = false) {
+        viewModelScope.launch {
+            _isEmployeesLoading.value = true
+            _employeesError.value = null
+            EmployeeRepository.getActiveEmployees(forceRefresh)
+                .onSuccess { list ->
+                    _activeEmployees.value = list
+                }
+                .onFailure { err ->
+                    _employeesError.value = err.message ?: "Gagal memuat data employee"
+                }
+            _isEmployeesLoading.value = false
+        }
+    }
+
     fun loadDeviceUsers(devId: String) {
+        if (_activeEmployees.value.isEmpty()) {
+            fetchActiveEmployees()
+        }
         deviceRepo.observeUserMapping(devId) { mapping ->
             _userMappingState.value = mapping
         }
@@ -620,8 +647,8 @@ class MainViewModel(
         }
     }
 
-    fun addDeviceUser(devId: String, userId: String, userName: String) {
-        deviceRepo.addDeviceUser(devId, userId, userName)
+    fun addDeviceUser(devId: String, userId: String, employeeId: String) {
+        deviceRepo.addDeviceUser(devId, userId, employeeId)
     }
 
     fun deleteDeviceUser(devId: String, userId: String) {
