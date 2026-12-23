@@ -2,6 +2,9 @@ package com.example.sasi_smart_life.data.repository
 
 import android.util.Log
 import com.google.firebase.database.FirebaseDatabase
+import android.util.Base64
+import java.security.MessageDigest
+import java.security.SecureRandom
 
 class FBHomeRepository {
 
@@ -49,6 +52,29 @@ class FBHomeRepository {
             }
             .addOnFailureListener { exception ->
                 Log.e("HOME_SASI", "Failed to fetch homes", exception)
+                onComplete(emptyList())
+            }
+    }
+
+    fun getAllHomes(onComplete: (List<Map<String, Any>>) -> Unit) {
+        db.get()
+            .addOnSuccessListener { snapshot ->
+
+                if (!snapshot.exists()) {
+                    onComplete(emptyList())
+                    return@addOnSuccessListener
+                }
+
+                val homeList = snapshot.children.mapNotNull { childSnapshot ->
+                    val homeData = childSnapshot.value as? MutableMap<String, Any>
+                    homeData?.set("homeId", childSnapshot.key ?: "")
+                    homeData
+                }
+
+                onComplete(homeList)
+            }
+            .addOnFailureListener { exception ->
+                Log.e("HOME_SASI", "Failed to fetch all homes", exception)
                 onComplete(emptyList())
             }
     }

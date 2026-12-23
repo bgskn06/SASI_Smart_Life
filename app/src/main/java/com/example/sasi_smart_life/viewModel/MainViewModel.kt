@@ -11,6 +11,7 @@ import com.google.firebase.database.ChildEventListener
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.FirebaseDatabase
+import com.google.firebase.database.ValueEventListener
 import com.thingclips.smart.home.sdk.ThingHomeSdk
 import com.thingclips.smart.home.sdk.bean.HomeBean
 import com.thingclips.smart.home.sdk.callback.IThingHomeResultCallback
@@ -21,6 +22,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 import java.util.Calendar
 import kotlin.Result.Companion.success
+import com.example.sasi_smart_life.view.allGates
 
 class MainViewModel(
     private val userRepo: FBUserRepository,
@@ -40,6 +42,12 @@ class MainViewModel(
     private val _uiState = MutableStateFlow(AppState())
     val uiState = _uiState.asStateFlow()
 
+    private val _gateStatus = MutableStateFlow(GateStatus())
+    val gateStatus = _gateStatus.asStateFlow()
+
+    private var gateSafetyListener: ValueEventListener? = null
+    val gatePositions: Map<String, Pair<Float, Float>> = emptyMap()
+
     val tag = "MainViewModel_SASI"
 
     private val auth = FirebaseAuth.getInstance()
@@ -53,6 +61,8 @@ class MainViewModel(
                     info = "Logged in Firebase as ${user.email}. Connecting to Tuya..."
                 )
                 val uid = user.uid
+                loadAllData()   // always load Firebase data, regardless of Tuya outcome
+
                 tuyaAuthRepo.loginOrRegisterTuya(uid) { success, error ->
                     if (success) {
                         tuyaAuthRepo.getUserHomeId(uid) { homeId ->
@@ -60,18 +70,19 @@ class MainViewModel(
                                 tuyaAuthRepo.createHome("My Home") { newHomeId, createError ->
                                     if (newHomeId != 0L) {
                                         tuyaAuthRepo.updateTuyaHomeId(uid, newHomeId) {
-                                            loadAllData()
+                                            // Tuya home linked -- no need to reload everything,
+                                            // Firebase listeners are already active from loadAllData() above
                                         }
                                     } else {
                                         Log.e(tag, "Gagal membuat home: $createError")
                                     }
                                 }
-                            } else {
-                                loadAllData()
                             }
+                            // else: Tuya home already linked, nothing further needed here
                         }
                     } else {
                         Log.e(tag, "Tuya Login Failed: $error")
+                        // App still works via Firebase; only Tuya-specific device sync is affected
                     }
                 }
             }
@@ -85,6 +96,10 @@ class MainViewModel(
     override fun onCleared() {
         super.onCleared()
         deviceRepo.removeDevicesListener()
+        deviceRepo.removeGatePositionsListener()
+        deviceRepo.removeGateSafetyListeners()
+        deviceRepo.removeGateLiveStatusListeners()
+        deviceRepo.removeAreaPositionsListener()
         if (sceneEventListener != null) {
             dbRef.removeEventListener(sceneEventListener!!)
         }
@@ -105,10 +120,119 @@ class MainViewModel(
     // ----------------------------------------------------
     fun loadAllData() {
         val uid = auth.currentUser?.uid ?: return
-        loadUser(uid)
-        loadHomes(uid)
+        loadUserThenHomes(uid)
+        loadGatePositions()
+        loadGateCommands()
+        loadGateSafety()
+        loadGateLiveStatus()
+        loadAreaPositions()
     }
 
+    private fun loadUserThenHomes(uid: String) {
+        userRepo.getUser(uid) { user ->
+            _uiState.value = _uiState.value.copy(currentUser = user)
+            val role = user?.role ?: "standard"
+            loadHomes(uid, role)
+        }
+    }
+
+    fun loadGateLiveStatus() {
+        allGates.forEach { gate ->
+            deviceRepo.observeGateLiveStatus(gate.gateId) { state, progress ->
+                val updated = _uiState.value.gateLiveStatus.toMutableMap()
+                updated[gate.gateId] = GateLiveStatus(state = state, progress = progress)
+                _uiState.value = _uiState.value.copy(gateLiveStatus = updated)
+            }
+        }
+    }
+
+    fun loadGatePositions() {
+        deviceRepo.observeGatePositions { positions ->
+            _uiState.value = _uiState.value.copy(gatePositions = positions)
+        }
+    }
+
+    fun loadAreaPositions() {
+        deviceRepo.observeAreaPositions { positions ->
+            _uiState.value = _uiState.value.copy(areaPositions = positions)
+        }
+    }
+
+    fun updateAreaPosition(areaId: String, x: Float, y: Float) {
+        deviceRepo.updateAreaPosition(areaId = areaId, x = x, y = y) { success, error ->
+            if (!success) {
+                _uiState.value = _uiState.value.copy(error = "Gagal menyimpan posisi Area: $error")
+            }
+        }
+    }
+
+    fun loadGateCommands() {
+        allGates.forEach { gate ->
+            // Barat has 2 devIds (left/right) — they should always move together,
+            // so the first one is a safe representative for icon state.
+            val representativeDevId = gate.devIds.first()
+
+            deviceRepo.observeGateCommand(
+                gateKey = gate.gateId,
+                roomId = gate.roomId,
+                devId = representativeDevId
+            ) { command ->
+                val updated = _uiState.value.gateCommands.toMutableMap()
+                updated[gate.gateId] = command
+                _uiState.value = _uiState.value.copy(gateCommands = updated)
+            }
+        }
+    }
+
+    fun loadGateSafety() {
+        allGates.forEach { gate ->
+            deviceRepo.observeGateSafety(
+                gateKey = gate.gateId,
+                roomId = gate.roomId,
+                safetyDevId = gate.safetyDevId
+            ) { isActive ->
+                val updated = _uiState.value.gateSafety.toMutableMap()
+                updated[gate.gateId] = isActive
+                _uiState.value = _uiState.value.copy(gateSafety = updated)
+            }
+        }
+    }
+
+    private fun loadHomes(uid: String, role: String) {
+        val onHomesFetched: (List<Map<String, Any>>) -> Unit = { list ->
+            val homes = list.map { m ->
+                Home(
+                    homeId = m["homeId"] as String,
+                    name = m["name"] as? String ?: "",
+                    ownerUid = m["ownerUid"] as? String ?: "",
+                    imageUrl = m["image"] as? String ?: "",
+                )
+            }
+
+            if (homes.isNotEmpty()) {
+                val needsSelection = _uiState.value.selectedHomeId == null
+
+                _uiState.value = _uiState.value.copy(
+                    homes = homes,
+                    selectedHomeId = if (needsSelection) homes.first() else _uiState.value.selectedHomeId,
+                    error = null
+                )
+
+                if (needsSelection) {
+                    loadHomeChildData(homes.first().homeId)
+                }
+
+            } else {
+                _uiState.value = _uiState.value.copy(error = "No homes found for this user.")
+            }
+        }
+
+        if (role == "developer") {
+            homeRepo.getAllHomes(onHomesFetched)
+        } else {
+            homeRepo.getHomesByUser(uid, onHomesFetched)
+        }
+    }
 
     // ----------------------------------------------------
     // USER
@@ -457,6 +581,30 @@ class MainViewModel(
         }
     }
 
+    fun updateGatePosition(
+        gateId: String,
+        x: Float,
+        y: Float
+    ) {
+        deviceRepo.updateGatePosition(
+            gateId = gateId,
+            x = x,
+            y = y
+        ) { success, error ->
+
+            if (!success) {
+                _uiState.value = _uiState.value.copy(
+                    error = "Gagal menyimpan posisi Gate: $error"
+                )
+            } else {
+                Log.d(
+                    tag,
+                    "Gate position saved: $gateId x=$x y=$y"
+                )
+            }
+        }
+    }
+
     fun addDevice(
         name: String,
         categoryId: String,
@@ -565,16 +713,25 @@ class MainViewModel(
 
         if (device.isTuya) {
             ThingHomeSdk.newDeviceInstance(device.devId)?.removeDevice(object : IResultCallback {
-                    override fun onSuccess() {
-                        Log.d(tag, "Berhasil unbind Tuya: ${device.devId}")
+                override fun onSuccess() {
+                    Log.d(tag, "Berhasil unbind Tuya: ${device.devId}")
+                    deviceRepo.deleteDevice(device.devId, onFirebaseComplete)
+                }
+
+                override fun onError(code: String?, error: String?) {
+                    Log.e(tag, "Gagal unbind Tuya: ${device.devId} $error")
+
+                    // "device is removed" means it's already unbound on Tuya's
+                    // side -- same practical end state as a successful unbind.
+                    // This does NOT touch the physical device, fingerprints,
+                    // or any local lock data -- it only cleans up our own
+                    // Firebase record so the app doesn't show a dead entry.
+                    if (error?.contains("removed", ignoreCase = true) == true) {
+                        Log.d(tag, "Device sudah ter-unbind sebelumnya, hapus dari Firebase saja")
                         deviceRepo.deleteDevice(device.devId, onFirebaseComplete)
                     }
-
-                    override fun onError(code: String?, error: String?) {
-                        Log.e(tag, "Gagal unbind Tuya: ${device.devId} $error")
-//                        deviceRepo.deleteDevice(device.devId, onFirebaseComplete)
-                    }
                 }
+            }
             )
         } else {
             deviceRepo.deleteDevice(device.devId, onFirebaseComplete)
@@ -807,6 +964,69 @@ class MainViewModel(
                 if (currentHomeId != null) loadScenes(currentHomeId)
 
             }
+        }
+    }
+
+    private fun setGateCommand(
+        roomId: String,
+        devId: String,
+        command: Int
+    ) {
+        if (command !in 1..3) return
+
+        deviceRepo.updateGateStatus(
+            roomId = roomId,
+            devId = devId,
+            command = command
+        ) { success, error ->
+
+            if (!success) {
+                _uiState.value = _uiState.value.copy(
+                    error = error ?: "Gagal mengirim perintah Gate"
+                )
+            }
+        }
+    }
+
+    fun openGate(roomId: String, devId: String) {
+        setGateCommand(
+            roomId = roomId,
+            devId = devId,
+            command = 1
+        )
+    }
+
+    fun closeGate(roomId: String, devId: String) {
+        setGateCommand(
+            roomId = roomId,
+            devId = devId,
+            command = 2
+        )
+    }
+
+    fun stopGate(roomId: String, devId: String) {
+        setGateCommand(
+            roomId = roomId,
+            devId = devId,
+            command = 3
+        )
+    }
+
+    fun listenToGateStatus(
+        roomId: String,
+        safetyDevId: String,
+        gateDevId: String
+    ) {
+        deviceRepo.observeGateStatus(
+            roomId = roomId,
+            safetyDevId = safetyDevId,
+            gateDevId = gateDevId
+        ) { safety, command ->
+
+            _gateStatus.value = GateStatus(
+                command = command,
+                safety = safety
+            )
         }
     }
 }

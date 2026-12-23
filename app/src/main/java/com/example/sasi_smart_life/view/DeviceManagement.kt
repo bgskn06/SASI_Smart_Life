@@ -90,6 +90,7 @@ fun DeviceManagementScreen(
 
     var isPairing by remember { mutableStateOf(false) }
     val appState by viewModel.uiState.collectAsState()
+    val canDelete = appState.currentUser?.role != "restricted"
 
     val currentRoom = appState.rooms.find { it.roomId == roomId }
     val currentHome = appState.selectedHomeId
@@ -127,9 +128,10 @@ fun DeviceManagementScreen(
             )
         }
 
-        Box(modifier = Modifier
-            .fillMaxWidth()
-            .weight(0.15f)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(0.15f)
         ) {
             Header(
                 homeName = currentHome?.name,
@@ -140,9 +142,10 @@ fun DeviceManagementScreen(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        Box(modifier = Modifier
-            .fillMaxWidth()
-            .weight(0.8f)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(0.8f)
         ) {
             Body(
                 devices = devices,
@@ -157,7 +160,9 @@ fun DeviceManagementScreen(
                     }
                 },
                 onDeleteRequest = { device ->
-                    deviceToDelete = device
+                    if (canDelete) {
+                        deviceToDelete = device
+                    }
                 }
             )
         }

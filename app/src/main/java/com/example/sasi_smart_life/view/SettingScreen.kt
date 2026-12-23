@@ -48,6 +48,7 @@ fun SettingScreen(
     currentRoute: String?
 ) {
     val appState by viewModel.uiState.collectAsState()
+    val canManage = appState.currentUser?.role != "restricted"
     var showLocationDialog by remember { mutableStateOf(false) }
     var showAddLocationDialog by remember { mutableStateOf(false) }
     var showAddSceneDialog by remember { mutableStateOf(false) }
@@ -62,8 +63,10 @@ fun SettingScreen(
                 showLocationDialog = false
             },
             onAddLocationClick = {
-                showLocationDialog = false
-                showAddLocationDialog = true
+                if (canManage) {                       // <-- gate here
+                    showLocationDialog = false
+                    showAddLocationDialog = true
+                }
             },
             onSettingsClick = {
                 showLocationDialog = false
@@ -178,7 +181,8 @@ fun SettingScreen(
                         navController = navController,
                         viewModel = viewModel,
                         rooms = appState.rooms,
-                        devices = appState.devices
+                        devices = appState.devices,
+                        canManage = canManage
                     )
                 }
                 if (selectedTab == "Smart Scene") {
@@ -208,7 +212,8 @@ fun RoomManagement(
     navController: NavController,
     viewModel: MainViewModel,
     rooms: List<Room>,
-    devices: List<Device>
+    devices: List<Device>,
+    canManage: Boolean
 ) {
     var showAddRoomDialog by remember { mutableStateOf(false) }
     val currentHomeId = viewModel.uiState.collectAsState().value.selectedHomeId?.homeId
@@ -251,11 +256,14 @@ fun RoomManagement(
                 onToggleFloorPlan = { roomId, isMap ->
                     viewModel.updateRoomIsMap(roomId, isMap)
                 },
-                viewModel = viewModel
+                viewModel = viewModel,
+                canManage = canManage
             )
         }
-        item {
-            AddRoomCard(onClick = { showAddRoomDialog = true }) // Show dialog here
+        if (canManage) {
+            item {
+                AddRoomCard(onClick = { showAddRoomDialog = true })
+            }
         }
     }
 }
@@ -267,6 +275,7 @@ fun RoomCard(
     deviceCount: Int,
     onRoomClick: () -> Unit,
     onToggleFloorPlan: (String, Boolean) -> Unit,
+    canManage: Boolean,
     modifier: Modifier = Modifier
 ) {
     var showOptions by remember { mutableStateOf(false) }
@@ -332,7 +341,8 @@ fun RoomCard(
                                 room = room,
                                 viewModel = viewModel ,
                                 onDismissRequest = { showOptions = false },
-                                onToggleFloorPlan = { onToggleFloorPlan(room.roomId, !room.isMap) }
+                                onToggleFloorPlan = { onToggleFloorPlan(room.roomId, !room.isMap) },
+                                canManage = canManage
                             )
                         }
                     }
@@ -666,11 +676,11 @@ fun RoomOption(
     room: Room,
     viewModel: MainViewModel,
     onDismissRequest: () -> Unit,
-    onToggleFloorPlan: () -> Unit
+    onToggleFloorPlan: () -> Unit,
+    canManage: Boolean
 ) {
     var showDeleteConfirmation by remember { mutableStateOf(false) }
 
-    // The popup will be positioned relative to this Box
     Box {
         Popup(
             alignment = Alignment.TopStart,
@@ -683,24 +693,28 @@ fun RoomOption(
                 )
             ) {
                 Column(modifier = Modifier.padding(8.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.clickable(onClick = { /* Handle Edit */ })
-                    ) {
-                        Icon(Icons.Default.Edit, contentDescription = "Edit Room", tint = sasiColor.yellow500)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Edit Room",style = MaterialTheme.typography.bodyMedium)
+                    if (canManage) {                          // <-- gate Edit Room
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.clickable(onClick = { /* Handle Edit */ })
+                        ) {
+                            Icon(Icons.Default.Edit, contentDescription = "Edit Room", tint = sasiColor.yellow500)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Edit Room", style = MaterialTheme.typography.bodyMedium)
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
                     }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.clickable { showDeleteConfirmation = true }
-                    ) {
-                        Icon(Icons.Default.Delete, contentDescription = "Delete Room", tint = sasiColor.red500)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Delete Room", style = MaterialTheme.typography.bodyMedium)
+                    if (canManage) {                          // <-- gate Delete Room
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.clickable { showDeleteConfirmation = true }
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete Room", tint = sasiColor.red500)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Delete Room", style = MaterialTheme.typography.bodyMedium)
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
                     }
-                    Spacer(modifier = Modifier.height(8.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.clickable(onClick = onToggleFloorPlan)
@@ -708,7 +722,8 @@ fun RoomOption(
                         Icon(
                             if (room.isMap) Icons.Default.AddCircle else Icons.Default.RemoveCircle,
                             contentDescription = if (room.isMap) "Hide from Floor Plan" else "Show on Floor Plan",
-                            tint = if (room.isMap) sasiColor.red500 else sasiColor.green500)
+                            tint = if (room.isMap) sasiColor.red500 else sasiColor.green500
+                        )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             if (room.isMap) "Hide from Floor Plan" else "Show on Floor Plan",
