@@ -56,6 +56,29 @@ class FBHomeRepository {
             }
     }
 
+    fun getAllHomes(onComplete: (List<Map<String, Any>>) -> Unit) {
+        db.get()
+            .addOnSuccessListener { snapshot ->
+
+                if (!snapshot.exists()) {
+                    onComplete(emptyList())
+                    return@addOnSuccessListener
+                }
+
+                val homeList = snapshot.children.mapNotNull { childSnapshot ->
+                    val homeData = childSnapshot.value as? MutableMap<String, Any>
+                    homeData?.set("homeId", childSnapshot.key ?: "")
+                    homeData
+                }
+
+                onComplete(homeList)
+            }
+            .addOnFailureListener { exception ->
+                Log.e("HOME_SASI", "Failed to fetch all homes", exception)
+                onComplete(emptyList())
+            }
+    }
+
     fun updateTuyaHomeId(homeId: String, tuyaHomeId: Long, onComplete: (Boolean) -> Unit) {
         db.child(homeId).child("tuyaHomeId").setValue(tuyaHomeId)
             .addOnSuccessListener {

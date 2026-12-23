@@ -84,7 +84,9 @@ fun Header(
 ) {
     var expandedDevice by remember { mutableStateOf<DeviceCategory?>(null) }
     var showAddCategoryDialog by remember { mutableStateOf(false) }
-    val currentHomeId = viewModel.uiState.collectAsState().value.selectedHomeId?.homeId
+    val appState by viewModel.uiState.collectAsState()          // <-- new (or reuse if already collected below)
+    val currentHomeId = appState.selectedHomeId?.homeId
+    val canManage = appState.currentUser?.role != "restricted"
 
     if (showAddCategoryDialog) {
         AddCategoryDialog(
@@ -233,10 +235,12 @@ fun Header(
                             }
                         }
                     }
-                    item {
-                        AddCategoryCard(
-                            onClick = { showAddCategoryDialog = true }
-                        )
+                    if (canManage) {                           // <-- gate here
+                        item {
+                            AddCategoryCard(
+                                onClick = { showAddCategoryDialog = true }
+                            )
+                        }
                     }
                 }
                 val alarmDevice = devices.find { it.name == "Alarm"}

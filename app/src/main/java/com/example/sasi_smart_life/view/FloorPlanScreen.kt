@@ -114,7 +114,7 @@ fun FloorPlanScreen(
     onNavigateToSettings: (Home) -> Unit
 ) {
     val appState by viewModel.uiState.collectAsState()
-
+    val canEditLayout = appState.currentUser?.role != "restricted"
     // ---- state declared BEFORE anything uses it ----
     var selectedGate by remember { mutableStateOf<GateInfo?>(null) }
     var showLocationDialog by remember { mutableStateOf(false) }
@@ -304,7 +304,7 @@ fun FloorPlanScreen(
 
             val containerColor = if (isLocked) sasiColor.red50 else sasiColor.green50
 
-            if (!isLocked || showLockButton) {
+            if (canEditLayout && (!isLocked || showLockButton)) {
                 Card(
                     modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
                     onClick = {
@@ -557,6 +557,9 @@ fun AreaMapDialog(
     viewModel: MainViewModel,
     onDismiss: () -> Unit
 ) {
+    val appState by viewModel.uiState.collectAsState()
+    val canEditLayout = appState.currentUser?.role != "restricted"
+
     var isLocked by remember { mutableStateOf(true) }
     var showLockButton by remember { mutableStateOf(false) }
 
@@ -718,7 +721,7 @@ fun AreaMapDialog(
                     }
 
                     val containerColor = if (isLocked) sasiColor.red50 else sasiColor.green50
-                    if (!isLocked || showLockButton) {
+                    if (canEditLayout && (!isLocked || showLockButton)) {   // <-- add canEditLayout check
                         Card(
                             modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
                             onClick = {

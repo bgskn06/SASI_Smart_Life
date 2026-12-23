@@ -120,13 +120,20 @@ class MainViewModel(
     // ----------------------------------------------------
     fun loadAllData() {
         val uid = auth.currentUser?.uid ?: return
-        loadUser(uid)
-        loadHomes(uid)
+        loadUserThenHomes(uid)
         loadGatePositions()
         loadGateCommands()
         loadGateSafety()
         loadGateLiveStatus()
         loadAreaPositions()
+    }
+
+    private fun loadUserThenHomes(uid: String) {
+        userRepo.getUser(uid) { user ->
+            _uiState.value = _uiState.value.copy(currentUser = user)
+            val role = user?.role ?: "standard"
+            loadHomes(uid, role)
+        }
     }
 
     fun loadGateLiveStatus() {
@@ -188,6 +195,42 @@ class MainViewModel(
                 updated[gate.gateId] = isActive
                 _uiState.value = _uiState.value.copy(gateSafety = updated)
             }
+        }
+    }
+
+    private fun loadHomes(uid: String, role: String) {
+        val onHomesFetched: (List<Map<String, Any>>) -> Unit = { list ->
+            val homes = list.map { m ->
+                Home(
+                    homeId = m["homeId"] as String,
+                    name = m["name"] as? String ?: "",
+                    ownerUid = m["ownerUid"] as? String ?: "",
+                    imageUrl = m["image"] as? String ?: "",
+                )
+            }
+
+            if (homes.isNotEmpty()) {
+                val needsSelection = _uiState.value.selectedHomeId == null
+
+                _uiState.value = _uiState.value.copy(
+                    homes = homes,
+                    selectedHomeId = if (needsSelection) homes.first() else _uiState.value.selectedHomeId,
+                    error = null
+                )
+
+                if (needsSelection) {
+                    loadHomeChildData(homes.first().homeId)
+                }
+
+            } else {
+                _uiState.value = _uiState.value.copy(error = "No homes found for this user.")
+            }
+        }
+
+        if (role == "developer") {
+            homeRepo.getAllHomes(onHomesFetched)
+        } else {
+            homeRepo.getHomesByUser(uid, onHomesFetched)
         }
     }
 
