@@ -63,7 +63,8 @@ data class SmartLockLog(
     val description: String = "", // "Pintu Dibuka Oleh Id : 123..."
     val time: String = "",        // "12 Des 10:00:00"
     val status: String = "",      // "OPEN"
-    val method: String = "UNKNOWN" // "CARD", "FINGERPRINT", "PASSWORD", dll
+    val method: String = "UNKNOWN", // "CARD", "FINGERPRINT", "PASSWORD", dll
+    val userId: String = ""
 )
 
 data class DoorSensorLog(

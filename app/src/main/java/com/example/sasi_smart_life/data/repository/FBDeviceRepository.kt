@@ -519,7 +519,8 @@ class FBDeviceRepository {
                             description = child.child("description").getValue(String::class.java) ?: "",
                             time = child.child("time").getValue(String::class.java) ?: "-",
                             status = child.child("status").getValue(String::class.java) ?: "",
-                            method = child.child("method").getValue(String::class.java) ?: "UNKNOWN"
+                            method = child.child("method").getValue(String::class.java) ?: "UNKNOWN",
+                            userId = child.child("userId").value?.toString() ?: ""
                         )
                         logsList.add(log)
                     } catch (e: Exception) {

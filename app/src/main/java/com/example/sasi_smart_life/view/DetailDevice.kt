@@ -442,7 +442,8 @@ fun DetailDeviceDialog(
                     ) {
                         SmartLockInformation(
                             device = currentDevice,
-                            viewModel = viewModel
+                            viewModel = viewModel,
+                            userMap = userMap
                         )
                     }
                     if(currentDevice.tuyaInfo?.category == "mcs"){
@@ -1033,10 +1034,22 @@ fun AddNodeDialog(
 @Composable
 fun SmartLockInformation(
     device: Device,
-    viewModel: MainViewModel
+    viewModel: MainViewModel,
+    userMap: Map<String, String> = emptyMap()
 ) {
+    val activeEmployees by viewModel.activeEmployees.collectAsState()
+    val employeeById = remember(activeEmployees) {
+        activeEmployees.associateBy { it.id.toString() }
+    }
+    val employeeByName = remember(activeEmployees) {
+        activeEmployees.associateBy { it.name.trim().lowercase() }
+    }
+
     LaunchedEffect(device.devId) {
         viewModel.listenToSmartLockLogs(device.devId)
+        if (activeEmployees.isEmpty()) {
+            viewModel.fetchActiveEmployees()
+        }
     }
 
     val logs by viewModel.smartLockLogs.collectAsState()
@@ -1056,7 +1069,25 @@ fun SmartLockInformation(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(logs) { log ->
-                    SmartLockLogItem(log)
+                    val employeeFromMapping = log.userId
+                        .takeIf { it.isNotBlank() }
+                        ?.let { userMap[it] }
+                        ?.let { employeeById[it] }
+                    val employeeFromDesc = if (employeeFromMapping == null) {
+                        val nameFromDesc = log.description
+                            .removePrefix("Dibuka oleh ")
+                            .trim()
+                            .lowercase()
+                        employeeByName[nameFromDesc]
+                    } else {
+                        null
+                    }
+                    val resolvedEmployee = employeeFromMapping ?: employeeFromDesc
+
+                    SmartLockLogItem(
+                        log = log,
+                        fotoUrl = resolvedEmployee?.foto
+                    )
                 }
             }
         }
@@ -1064,7 +1095,10 @@ fun SmartLockInformation(
 }
 
 @Composable
-fun SmartLockLogItem(log: SmartLockLog) {
+fun SmartLockLogItem(
+    log: SmartLockLog,
+    fotoUrl: String? = null
+) {
     Card(
         colors = CardDefaults.cardColors(containerColor = Color(0xFFF5F5F5)),
         shape = RoundedCornerShape(12.dp),
@@ -1079,24 +1113,16 @@ fun SmartLockLogItem(log: SmartLockLog) {
             val iconConfig = when (log.method) {
                 "CARD" -> Pair(Icons.Default.CreditCard, Color(0xFF3F51B5))
                 "FINGERPRINT" -> Pair(Icons.Default.Fingerprint, Color(0xFFE91E63))
-                "PASSWORD" -> Pair(Icons.Default.Pin, Color(0xFFFF9800))
+                "PASSWORD", "PIN" -> Pair(Icons.Default.Pin, Color(0xFFFF9800))
                 "APP" -> Pair(Icons.Default.Smartphone, Color(0xFF4CAF50))
                 else -> Pair(Icons.Default.LockOpen, Color.Gray)
             }
 
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .background(color = Color.White, shape = CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = iconConfig.first,
-                    contentDescription = null,
-                    tint = iconConfig.second,
-                    modifier = Modifier.size(24.dp)
-                )
-            }
+            EmployeeAvatar(
+                fotoUrl = fotoUrl,
+                isNamed = !fotoUrl.isNullOrBlank(),
+                modifier = Modifier.size(42.dp)
+            )
 
             Spacer(modifier = Modifier.width(12.dp))
 
@@ -1123,6 +1149,22 @@ fun SmartLockLogItem(log: SmartLockLog) {
                         color = Color.Gray
                     )
                 }
+            }
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .background(color = Color.White, shape = CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = iconConfig.first,
+                    contentDescription = log.method,
+                    tint = iconConfig.second,
+                    modifier = Modifier.size(20.dp)
+                )
             }
         }
     }
