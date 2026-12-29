@@ -17,16 +17,36 @@ class FBHomeRepository {
         name: String,
         ownerUid: String,
         imageUrl: String = "",
+        locationId: Int? = null,
         onComplete: (Boolean, String?) -> Unit
     ) {
-
-        val data = mapOf(
+        val data = mutableMapOf<String, Any>(
             "name" to name,
             "image" to imageUrl,
             "ownerUid" to ownerUid
         )
+        if (locationId != null) {
+            data["locationId"] = locationId
+        }
 
         db.child(homeId).setValue(data)
+            .addOnSuccessListener { onComplete(true, null) }
+            .addOnFailureListener { e -> onComplete(false, e.message) }
+    }
+
+    fun updateHomeLocation(
+        homeId: String,
+        name: String,
+        locationId: Int?,
+        onComplete: (Boolean, String?) -> Unit
+    ) {
+        val updates = mutableMapOf<String, Any>(
+            "name" to name
+        )
+        if (locationId != null) {
+            updates["locationId"] = locationId
+        }
+        db.child(homeId).updateChildren(updates)
             .addOnSuccessListener { onComplete(true, null) }
             .addOnFailureListener { e -> onComplete(false, e.message) }
     }

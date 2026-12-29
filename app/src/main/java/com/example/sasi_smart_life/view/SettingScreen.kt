@@ -6,16 +6,22 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddCircle
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RemoveCircle
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.rounded.MeetingRoom
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -26,13 +32,18 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.Popup
 import androidx.navigation.NavController
 import com.example.sasi_smart_life.data.models.Device
 import com.example.sasi_smart_life.data.models.Home
+import com.example.sasi_smart_life.data.models.LocationArea
+import com.example.sasi_smart_life.data.models.LocationBuilding
 import com.example.sasi_smart_life.data.models.Room
 import com.example.sasi_smart_life.data.models.SmartScene
 import com.example.sasi_smart_life.view.master.BottomNavBar
@@ -48,10 +59,21 @@ fun SettingScreen(
     currentRoute: String?
 ) {
     val appState by viewModel.uiState.collectAsState()
+    val locationBuildings by viewModel.locationBuildings.collectAsState()
+    val locationAreas by viewModel.locationAreas.collectAsState()
+    val isLocationsLoading by viewModel.isLocationsLoading.collectAsState()
+    val locationsError by viewModel.locationsError.collectAsState()
     val canManage = appState.currentUser?.role != "restricted"
     var showLocationDialog by remember { mutableStateOf(false) }
     var showAddLocationDialog by remember { mutableStateOf(false) }
+    var showLinkHomeDialog by remember { mutableStateOf(false) }
     var showAddSceneDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        if (locationBuildings.isEmpty()) {
+            viewModel.fetchLocations()
+        }
+    }
 
     if (showLocationDialog) {
         LocationSelectionDialog(
@@ -80,6 +102,25 @@ fun SettingScreen(
         AddLocationDialog(onDismissRequest = { showAddLocationDialog = false },onSave = { name ->
             viewModel.createHome(name)
         })
+    }
+
+    val currentHome = appState.selectedHomeId
+    if (showLinkHomeDialog && currentHome != null) {
+        LinkHomeLocationDialog(
+            home = currentHome,
+            buildings = locationBuildings,
+            isLoading = isLocationsLoading,
+            errorMessage = locationsError,
+            onRetry = { viewModel.fetchLocations(forceRefresh = true) },
+            onDismiss = { showLinkHomeDialog = false },
+            onSave = { customName, locationId ->
+                viewModel.updateHomeLocation(currentHome.homeId, customName, locationId) { success, _ ->
+                    if (success) {
+                        showLinkHomeDialog = false
+                    }
+                }
+            }
+        )
     }
 
 //    if (showAddSceneDialog) {
@@ -161,6 +202,42 @@ fun SettingScreen(
                             .padding(horizontal = 12.dp)
                     )
                 }
+                if (selectedTab == "Room" && canManage && currentHome != null) {
+                    val isHomeLinked = currentHome.locationId != null
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (isHomeLinked) Color(0xFFE8F5E9) else sasiColor.purple50)
+                            .border(
+                                BorderStroke(
+                                    1.dp,
+                                    if (isHomeLinked) Color(0xFF2E7D32) else sasiColor.purple500
+                                ),
+                                RoundedCornerShape(50)
+                            )
+                            .clickable { showLinkHomeDialog = true }
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Link,
+                            contentDescription = "Link Home",
+                            tint = if (isHomeLinked) Color(0xFF2E7D32) else sasiColor.purple500,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (isHomeLinked) {
+                                "Home Linked (ID: ${currentHome.locationId})"
+                            } else {
+                                "Link Home ke Server"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (isHomeLinked) Color(0xFF2E7D32) else sasiColor.purple500,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
                 if(selectedTab == "Smart Scene"){
                     Text(
                         text = "One Tap",
@@ -182,7 +259,10 @@ fun SettingScreen(
                         viewModel = viewModel,
                         rooms = appState.rooms,
                         devices = appState.devices,
-                        canManage = canManage
+                        canManage = canManage,
+                        locationAreas = locationAreas,
+                        isLocationsLoading = isLocationsLoading,
+                        locationsError = locationsError
                     )
                 }
                 if (selectedTab == "Smart Scene") {
@@ -213,10 +293,15 @@ fun RoomManagement(
     viewModel: MainViewModel,
     rooms: List<Room>,
     devices: List<Device>,
-    canManage: Boolean
+    canManage: Boolean,
+    locationAreas: List<LocationArea>,
+    isLocationsLoading: Boolean,
+    locationsError: String?
 ) {
     var showAddRoomDialog by remember { mutableStateOf(false) }
-    val currentHomeId = viewModel.uiState.collectAsState().value.selectedHomeId?.homeId
+    var roomToLink by remember { mutableStateOf<Room?>(null) }
+    val selectedHome = viewModel.uiState.collectAsState().value.selectedHomeId
+    val currentHomeId = selectedHome?.homeId
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     if (showAddRoomDialog) {
@@ -240,6 +325,25 @@ fun RoomManagement(
         )
     }
 
+    roomToLink?.let { targetRoom ->
+        LinkRoomLocationDialog(
+            room = targetRoom,
+            homeBuildingId = selectedHome?.locationId,
+            areas = locationAreas,
+            isLoading = isLocationsLoading,
+            errorMessage = locationsError,
+            onRetry = { viewModel.fetchLocations(forceRefresh = true) },
+            onDismiss = { roomToLink = null },
+            onSave = { customName, locationId ->
+                viewModel.updateRoomLocation(targetRoom.roomId, customName, locationId) { success, _ ->
+                    if (success) {
+                        roomToLink = null
+                    }
+                }
+            }
+        )
+    }
+
     LazyVerticalGrid(
         columns = GridCells.Fixed(4),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -252,6 +356,9 @@ fun RoomManagement(
                 deviceCount = deviceCount,
                 onRoomClick = {
                     navController.navigate("device_management_screen/${room.roomId}")
+                },
+                onEditRoomClick = {
+                    roomToLink = room
                 },
                 onToggleFloorPlan = { roomId, isMap ->
                     viewModel.updateRoomIsMap(roomId, isMap)
@@ -274,6 +381,7 @@ fun RoomCard(
     room: Room,
     deviceCount: Int,
     onRoomClick: () -> Unit,
+    onEditRoomClick: () -> Unit,
     onToggleFloorPlan: (String, Boolean) -> Unit,
     canManage: Boolean,
     modifier: Modifier = Modifier
@@ -341,6 +449,10 @@ fun RoomCard(
                                 room = room,
                                 viewModel = viewModel ,
                                 onDismissRequest = { showOptions = false },
+                                onEditRoomClick = {
+                                    showOptions = false
+                                    onEditRoomClick()
+                                },
                                 onToggleFloorPlan = { onToggleFloorPlan(room.roomId, !room.isMap) },
                                 canManage = canManage
                             )
@@ -348,19 +460,43 @@ fun RoomCard(
                     }
                 }
                 Column {
-                    Text(text = room.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = room.name,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
 
-                    Card(
-                        shape = RoundedCornerShape(8.dp),
-                        colors = CardDefaults.cardColors(containerColor = sasiColor.grey50),
-                        border = BorderStroke(1.dp, sasiColor.grey600)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "$deviceCount Devices",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = sasiColor.black300,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
+                        Card(
+                            shape = RoundedCornerShape(8.dp),
+                            colors = CardDefaults.cardColors(containerColor = sasiColor.grey50),
+                            border = BorderStroke(1.dp, sasiColor.grey600)
+                        ) {
+                            Text(
+                                text = "$deviceCount Devices",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = sasiColor.black300,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                        if (room.locationId != null) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color(0xFFE8F5E9)
+                            ) {
+                                Text(
+                                    text = "ID: ${room.locationId}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFF2E7D32),
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -676,6 +812,7 @@ fun RoomOption(
     room: Room,
     viewModel: MainViewModel,
     onDismissRequest: () -> Unit,
+    onEditRoomClick: () -> Unit,
     onToggleFloorPlan: () -> Unit,
     canManage: Boolean
 ) {
@@ -693,14 +830,14 @@ fun RoomOption(
                 )
             ) {
                 Column(modifier = Modifier.padding(8.dp)) {
-                    if (canManage) {                          // <-- gate Edit Room
+                    if (canManage) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.clickable(onClick = { /* Handle Edit */ })
+                            modifier = Modifier.clickable(onClick = onEditRoomClick)
                         ) {
-                            Icon(Icons.Default.Edit, contentDescription = "Edit Room", tint = sasiColor.yellow500)
+                            Icon(Icons.Default.Edit, contentDescription = "Link Location", tint = sasiColor.yellow500)
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Edit Room", style = MaterialTheme.typography.bodyMedium)
+                            Text("Link Location", style = MaterialTheme.typography.bodyMedium)
                         }
                         Spacer(modifier = Modifier.height(8.dp))
                     }
@@ -782,6 +919,469 @@ fun DeviceSelector(devices: List<Device>, onDeviceSelected: (Device) -> Unit, on
             }
         },
         confirmButton = { }
+    )
+}
+
+@Composable
+fun LinkHomeLocationDialog(
+    home: Home,
+    buildings: List<LocationBuilding>,
+    isLoading: Boolean,
+    errorMessage: String?,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit,
+    onSave: (String, Int?) -> Unit
+) {
+    var customName by remember(home.homeId) { mutableStateOf(home.name) }
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedBuilding by remember(buildings, home.locationId) {
+        mutableStateOf(buildings.find { it.id == home.locationId })
+    }
+
+    val filteredBuildings = remember(buildings, searchQuery) {
+        if (searchQuery.isBlank()) {
+            buildings
+        } else {
+            val q = searchQuery.trim().lowercase()
+            buildings.filter { b ->
+                b.name.lowercase().contains(q) ||
+                    b.plantName.lowercase().contains(q) ||
+                    b.companyCode.lowercase().contains(q)
+            }
+        }
+    }
+
+    AlertDialog(
+        modifier = Modifier.fillMaxWidth(0.6f),
+        onDismissRequest = onDismiss,
+        containerColor = Color.White,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(text = "Edit & Link Home ke Server")
+                    Text(
+                        text = "Home ID: ${home.homeId}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.Gray
+                    )
+                }
+                IconButton(onClick = onRetry, enabled = !isLoading) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "Refresh Locations",
+                        tint = sasiColor.purple500
+                    )
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = customName,
+                    onValueChange = { customName = it },
+                    label = { Text("Nama Home") },
+                    placeholder = { Text("Nama tampilan Home") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = sasiColor.purple500,
+                        unfocusedBorderColor = sasiColor.black300,
+                        cursorColor = sasiColor.purple500,
+                        focusedLabelColor = sasiColor.black300,
+                    )
+                )
+
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    label = { Text("Cari Building / Plant") },
+                    placeholder = { Text("Contoh: Gedung Office, KMI...") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = sasiColor.purple500,
+                        unfocusedBorderColor = sasiColor.black300,
+                        cursorColor = sasiColor.purple500,
+                        focusedLabelColor = sasiColor.black300,
+                    )
+                )
+
+                when {
+                    isLoading && buildings.isEmpty() -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(160.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(color = sasiColor.purple500)
+                        }
+                    }
+
+                    errorMessage != null && buildings.isEmpty() -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Gagal memuat lokasi: $errorMessage",
+                                color = sasiColor.red500,
+                                style = MaterialTheme.typography.bodySmall,
+                                textAlign = TextAlign.Center
+                            )
+                            TextButton(onClick = onRetry) {
+                                Text("Coba Lagi", color = sasiColor.purple500)
+                            }
+                        }
+                    }
+
+                    filteredBuildings.isEmpty() -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(120.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("Building tidak ditemukan", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+
+                    else -> {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 240.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(filteredBuildings, key = { it.id }) { building ->
+                                val isSelected = selectedBuilding?.id == building.id
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (isSelected) sasiColor.purple50 else Color(0xFFF8F9FA),
+                                    border = BorderStroke(
+                                        width = if (isSelected) 1.5.dp else 1.dp,
+                                        color = if (isSelected) sasiColor.purple500 else Color(0xFFE0E0E0)
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            selectedBuilding = building
+                                            customName = building.name
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Text(
+                                                text = building.name,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${building.plantName} (${building.companyCode}) • ID: ${building.id}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color.Gray,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        if (isSelected) {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = "Selected",
+                                                tint = sasiColor.purple500,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (customName.isNotBlank()) {
+                        onSave(customName.trim(), selectedBuilding?.id ?: home.locationId)
+                    }
+                },
+                enabled = customName.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = sasiColor.purple500)
+            ) {
+                Text("Simpan", color = sasiColor.purple50)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Batal", color = sasiColor.black500)
+            }
+        }
+    )
+}
+
+@Composable
+fun LinkRoomLocationDialog(
+    room: Room,
+    homeBuildingId: Int?,
+    areas: List<LocationArea>,
+    isLoading: Boolean,
+    errorMessage: String?,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit,
+    onSave: (String, Int?) -> Unit
+) {
+    var customName by remember(room.roomId) { mutableStateOf(room.name) }
+    var searchQuery by remember { mutableStateOf("") }
+    val hasHomeBuildingAreas = remember(areas, homeBuildingId) {
+        homeBuildingId != null && areas.any { it.buildingId == homeBuildingId }
+    }
+    var onlyCurrentBuilding by remember(hasHomeBuildingAreas) {
+        mutableStateOf(hasHomeBuildingAreas)
+    }
+    var selectedArea by remember(areas, room.locationId) {
+        mutableStateOf(areas.find { it.id == room.locationId })
+    }
+
+    val filteredAreas = remember(areas, searchQuery, onlyCurrentBuilding, homeBuildingId) {
+        val base = if (onlyCurrentBuilding && homeBuildingId != null) {
+            areas.filter { it.buildingId == homeBuildingId }
+        } else {
+            areas
+        }
+        if (searchQuery.isBlank()) {
+            base
+        } else {
+            val q = searchQuery.trim().lowercase()
+            base.filter { a ->
+                a.name.lowercase().contains(q) ||
+                    a.fullLabel.lowercase().contains(q) ||
+                    a.buildingName.lowercase().contains(q)
+            }
+        }
+    }
+
+    AlertDialog(
+        modifier = Modifier.fillMaxWidth(0.6f),
+        onDismissRequest = onDismiss,
+        containerColor = Color.White,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(text = "Edit & Link Room ke Server")
+                    Text(
+                        text = "Room ID: ${room.roomId}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.Gray
+                    )
+                }
+                IconButton(onClick = onRetry, enabled = !isLoading) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "Refresh Locations",
+                        tint = sasiColor.purple500
+                    )
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = customName,
+                    onValueChange = { customName = it },
+                    label = { Text("Nama Room") },
+                    placeholder = { Text("Nama tampilan Room") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = sasiColor.purple500,
+                        unfocusedBorderColor = sasiColor.black300,
+                        cursorColor = sasiColor.purple500,
+                        focusedLabelColor = sasiColor.black300,
+                    )
+                )
+
+                if (hasHomeBuildingAreas) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = onlyCurrentBuilding,
+                            onClick = { onlyCurrentBuilding = true },
+                            label = { Text("Gedung Ini", fontSize = 12.sp) }
+                        )
+                        FilterChip(
+                            selected = !onlyCurrentBuilding,
+                            onClick = { onlyCurrentBuilding = false },
+                            label = { Text("Semua Lokasi", fontSize = 12.sp) }
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    label = { Text("Cari Area / Ruangan") },
+                    placeholder = { Text("Contoh: IT Room, Gallery...") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = sasiColor.purple500,
+                        unfocusedBorderColor = sasiColor.black300,
+                        cursorColor = sasiColor.purple500,
+                        focusedLabelColor = sasiColor.black300,
+                    )
+                )
+
+                when {
+                    isLoading && areas.isEmpty() -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(160.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(color = sasiColor.purple500)
+                        }
+                    }
+
+                    errorMessage != null && areas.isEmpty() -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Gagal memuat lokasi: $errorMessage",
+                                color = sasiColor.red500,
+                                style = MaterialTheme.typography.bodySmall,
+                                textAlign = TextAlign.Center
+                            )
+                            TextButton(onClick = onRetry) {
+                                Text("Coba Lagi", color = sasiColor.purple500)
+                            }
+                        }
+                    }
+
+                    filteredAreas.isEmpty() -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(120.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("Area tidak ditemukan", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+
+                    else -> {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 220.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(filteredAreas, key = { it.id }) { area ->
+                                val isSelected = selectedArea?.id == area.id
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (isSelected) sasiColor.purple50 else Color(0xFFF8F9FA),
+                                    border = BorderStroke(
+                                        width = if (isSelected) 1.5.dp else 1.dp,
+                                        color = if (isSelected) sasiColor.purple500 else Color(0xFFE0E0E0)
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            selectedArea = area
+                                            customName = area.name
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Text(
+                                                text = area.name,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${area.fullLabel} • ID: ${area.id}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color.Gray,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        if (isSelected) {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = "Selected",
+                                                tint = sasiColor.purple500,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (customName.isNotBlank()) {
+                        onSave(customName.trim(), selectedArea?.id ?: room.locationId)
+                    }
+                },
+                enabled = customName.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = sasiColor.purple500)
+            ) {
+                Text("Simpan", color = sasiColor.purple50)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Batal", color = sasiColor.black500)
+            }
+        }
     )
 }
 
