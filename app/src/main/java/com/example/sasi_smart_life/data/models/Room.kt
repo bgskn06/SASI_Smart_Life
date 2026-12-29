@@ -9,5 +9,6 @@ data class Room(
     val homeId: String = "", // The ID of the home this room belongs to
     val x: Float = 0f,
     val y: Float = 0f,
-    val isMap: Boolean = false
+    val isMap: Boolean = false,
+    val locationId: Int? = null
 )

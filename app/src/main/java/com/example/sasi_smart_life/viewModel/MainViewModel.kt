@@ -198,23 +198,66 @@ class MainViewModel(
         }
     }
 
+    private val _locationPlants = MutableStateFlow<List<LocationPlant>>(emptyList())
+    val locationPlants = _locationPlants.asStateFlow()
+
+    private val _locationBuildings = MutableStateFlow<List<LocationBuilding>>(emptyList())
+    val locationBuildings = _locationBuildings.asStateFlow()
+
+    private val _locationAreas = MutableStateFlow<List<LocationArea>>(emptyList())
+    val locationAreas = _locationAreas.asStateFlow()
+
+    private val _isLocationsLoading = MutableStateFlow(false)
+    val isLocationsLoading = _isLocationsLoading.asStateFlow()
+
+    private val _locationsError = MutableStateFlow<String?>(null)
+    val locationsError = _locationsError.asStateFlow()
+
+    fun fetchLocations(forceRefresh: Boolean = false) {
+        viewModelScope.launch {
+            _isLocationsLoading.value = true
+            _locationsError.value = null
+            LocationRepository.getLocations(forceRefresh)
+                .onSuccess { plants ->
+                    _locationPlants.value = plants
+                    _locationBuildings.value = LocationRepository.getAllBuildings()
+                    _locationAreas.value = LocationRepository.getAllAreas()
+                }
+                .onFailure { err ->
+                    _locationsError.value = err.message ?: "Gagal memuat data lokasi"
+                }
+            _isLocationsLoading.value = false
+        }
+    }
+
     private fun loadHomes(uid: String, role: String) {
+        if (_locationPlants.value.isEmpty()) {
+            fetchLocations()
+        }
         val onHomesFetched: (List<Map<String, Any>>) -> Unit = { list ->
             val homes = list.map { m ->
+                val locId = (m["locationId"] as? Number)?.toInt()
                 Home(
                     homeId = m["homeId"] as String,
                     name = m["name"] as? String ?: "",
                     ownerUid = m["ownerUid"] as? String ?: "",
                     imageUrl = m["image"] as? String ?: "",
+                    locationId = locId
                 )
             }
 
             if (homes.isNotEmpty()) {
-                val needsSelection = _uiState.value.selectedHomeId == null
+                val currentSelected = _uiState.value.selectedHomeId
+                val needsSelection = currentSelected == null
+                val refreshedSelected = if (needsSelection) {
+                    homes.first()
+                } else {
+                    homes.find { it.homeId == currentSelected?.homeId } ?: currentSelected
+                }
 
                 _uiState.value = _uiState.value.copy(
                     homes = homes,
-                    selectedHomeId = if (needsSelection) homes.first() else _uiState.value.selectedHomeId,
+                    selectedHomeId = refreshedSelected,
                     error = null
                 )
 
@@ -263,20 +306,28 @@ class MainViewModel(
     private fun loadHomes(uid: String) {
         homeRepo.getHomesByUser(uid) { list ->
             val homes = list.map { m ->
+                val locId = (m["locationId"] as? Number)?.toInt()
                 Home(
                     homeId = m["homeId"] as String,
                     name = m["name"] as? String ?: "",
                     ownerUid = m["ownerUid"] as? String ?: "",
                     imageUrl = m["image"] as? String ?: "",
+                    locationId = locId
                 )
             }
 
             if (homes.isNotEmpty()) {
-                val needsSelection = _uiState.value.selectedHomeId == null
+                val currentSelected = _uiState.value.selectedHomeId
+                val needsSelection = currentSelected == null
+                val refreshedSelected = if (needsSelection) {
+                    homes.first()
+                } else {
+                    homes.find { it.homeId == currentSelected?.homeId } ?: currentSelected
+                }
 
                 _uiState.value = _uiState.value.copy(
                     homes = homes,
-                    selectedHomeId = if (needsSelection) homes.first() else _uiState.value.selectedHomeId,
+                    selectedHomeId = refreshedSelected,
                     error = null
                 )
 
@@ -339,23 +390,69 @@ class MainViewModel(
     }
 
 
-    fun createHome(name: String, imageUrl: String = "") {
+    fun createHome(name: String, imageUrl: String = "", locationId: Int? = null) {
         val uid = auth.currentUser?.uid ?: return
+        val role = _uiState.value.currentUser?.role ?: "user"
         val homeId = "home_${System.currentTimeMillis()}"
 
         homeRepo.createHome(
             homeId = homeId,
             name = name,
             ownerUid = uid,
-            imageUrl = imageUrl
+            imageUrl = imageUrl,
+            locationId = locationId
         ) { success, error ->
 
             if (success) {
-                loadHomes(uid)
+                loadHomes(uid, role)
                 _uiState.value = _uiState.value.copy(info = "Home created successfully")
             } else {
                 _uiState.value = _uiState.value.copy(error = error)
             }
+        }
+    }
+
+    fun updateHomeLocation(
+        homeId: String,
+        name: String,
+        locationId: Int?,
+        onResult: (Boolean, String?) -> Unit = { _, _ -> }
+    ) {
+        val trimmedName = name.trim()
+        homeRepo.updateHomeLocation(
+            homeId = homeId,
+            name = trimmedName,
+            locationId = locationId
+        ) { success, error ->
+            if (success) {
+                val state = _uiState.value
+                val updatedHomes = state.homes.map { home ->
+                    if (home.homeId == homeId) {
+                        home.copy(
+                            name = trimmedName,
+                            locationId = locationId ?: home.locationId
+                        )
+                    } else {
+                        home
+                    }
+                }
+                val updatedSelected = if (state.selectedHomeId?.homeId == homeId) {
+                    state.selectedHomeId.copy(
+                        name = trimmedName,
+                        locationId = locationId ?: state.selectedHomeId.locationId
+                    )
+                } else {
+                    state.selectedHomeId
+                }
+                _uiState.value = state.copy(
+                    homes = updatedHomes,
+                    selectedHomeId = updatedSelected,
+                    info = "Home berhasil diperbarui menjadi $trimmedName"
+                )
+            } else {
+                _uiState.value = _uiState.value.copy(error = error)
+            }
+            onResult(success, error)
         }
     }
 
@@ -373,13 +470,15 @@ class MainViewModel(
                     is Long -> status == 1L
                     else -> false
                 }
+                val locId = (m["locationId"] as? Number)?.toInt()
                 Room(
                     roomId = m["roomId"].toString(),
                     homeId = m["homeId"] as? String ?: "",
                     name = m["name"] as? String ?: "",
                     x = xValue,
                     y = yValue,
-                    isMap = isMapValue
+                    isMap = isMapValue,
+                    locationId = locId
                 )
             }
 
@@ -391,15 +490,41 @@ class MainViewModel(
         homeId: String,
         name: String,
         img: String = "",
+        locationId: Int? = null,
         onResult: (success: Boolean, error: String?) -> Unit
     ) {
         val homeName = _uiState.value.selectedHomeId?.name ?: "default"
         val safeHomeName = homeName.replace("\\s+".toRegex(), "_")
 
         val roomId = "room_${safeHomeName}_${System.currentTimeMillis()}"
-        roomRepo.createRoom(roomId, homeId, name, img) { success, error ->
+        roomRepo.createRoom(roomId, homeId, name, img, locationId) { success, error ->
             if (success) {
                 loadRooms(homeId)
+            }
+            onResult(success, error)
+        }
+    }
+
+    fun updateRoomLocation(
+        roomId: String,
+        name: String,
+        locationId: Int?,
+        onResult: (Boolean, String?) -> Unit = { _, _ -> }
+    ) {
+        val trimmedName = name.trim()
+        roomRepo.updateRoomLocation(
+            roomId = roomId,
+            name = trimmedName,
+            locationId = locationId
+        ) { success, error ->
+            if (success) {
+                val currentHomeId = _uiState.value.selectedHomeId?.homeId
+                if (currentHomeId != null) {
+                    loadRooms(currentHomeId)
+                }
+                _uiState.value = _uiState.value.copy(info = "Room berhasil diperbarui menjadi $trimmedName")
+            } else {
+                _uiState.value = _uiState.value.copy(error = error)
             }
             onResult(success, error)
         }

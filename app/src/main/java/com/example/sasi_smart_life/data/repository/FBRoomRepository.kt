@@ -17,6 +17,7 @@ class FBRoomRepository {
         homeId: String,
         name: String,
         imageUrl: String = "",
+        locationId: Int? = null,
         onComplete: (Boolean, String?) -> Unit
     ) {
         db.orderByChild("homeId").equalTo(homeId).addListenerForSingleValueEvent(object : ValueEventListener {
@@ -33,7 +34,7 @@ class FBRoomRepository {
                 if (nameExists) {
                     onComplete(false, "A room with the name '$name' already exists.")
                 } else {
-                    val data = mapOf(
+                    val data = mutableMapOf<String, Any>(
                         "homeId" to homeId,
                         "name" to name,
                         "image" to imageUrl,
@@ -41,6 +42,9 @@ class FBRoomRepository {
                         "x" to 0f,
                         "y" to 0f
                     )
+                    if (locationId != null) {
+                        data["locationId"] = locationId
+                    }
 
                     db.child(roomId)
                         .setValue(data)
@@ -53,6 +57,23 @@ class FBRoomRepository {
                 onComplete(false, error.message)
             }
         })
+    }
+
+    fun updateRoomLocation(
+        roomId: String,
+        name: String,
+        locationId: Int?,
+        onComplete: (Boolean, String?) -> Unit
+    ) {
+        val updates = mutableMapOf<String, Any>(
+            "name" to name
+        )
+        if (locationId != null) {
+            updates["locationId"] = locationId
+        }
+        db.child(roomId).updateChildren(updates)
+            .addOnSuccessListener { onComplete(true, null) }
+            .addOnFailureListener { e -> onComplete(false, e.message) }
     }
 
     fun updateRoomPosition(roomId: String, x: Float, y: Float, onComplete: (Boolean, String?) -> Unit) {
